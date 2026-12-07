@@ -216,22 +216,13 @@ export default function App() {
         return;
       }
       try {
-        const profile = await withTimeout(
-          getUserProfile(firebaseUser.uid, firebaseUser.email),
-          350
-        );
-        setCurrentUser(profile);
+        const profile = await getUserProfile(firebaseUser.uid);
+        // Si aún no hay perfil (p. ej. se está creando durante el registro),
+        // AuthScreen termina el proceso y entrega el perfil con onAuthenticated.
+        setCurrentUser(profile && profile.ownerUid ? profile : null);
       } catch (err) {
-        console.warn(
-          "Firestore lento o sin conexión al leer perfil, entrando con sesión Auth:",
-          err
-        );
-        setCurrentUser({
-          uid: firebaseUser.uid,
-          email: firebaseUser.email,
-          name: firebaseUser.email ? firebaseUser.email.split("@")[0] : "Admin",
-          role: "admin",
-        });
+        console.error("No se pudo leer el perfil del usuario:", err);
+        setCurrentUser(null);
       } finally {
         setAuthLoading(false);
       }
@@ -244,7 +235,7 @@ export default function App() {
       setJobs([]);
       return;
     }
-    const q = query(collection(db, "jobs"), orderBy("createdAt", "desc"));
+    const q = query(collection(db, "workspaces", currentUser.ownerUid, "jobs"), orderBy("createdAt", "desc"));
     const unsub = onSnapshot(q, (snapshot) => {
       const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
       setJobs(list);
@@ -325,7 +316,7 @@ export default function App() {
       setDueDate("");
       setShowNewModal(false);
 
-      await withTimeout(setDoc(doc(db, "jobs", jobId), newJobData), 4500);
+      await withTimeout(setDoc(doc(db, "workspaces", currentUser.ownerUid, "jobs", jobId), newJobData), 4500);
     } catch (err) {
       console.error("Error al guardar cotización:", err);
       alert(
@@ -375,9 +366,9 @@ export default function App() {
     );
 
     try {
-      const jobRef = doc(db, "jobs", job.id);
+      const jobRef = doc(db, "workspaces", currentUser.ownerUid, "jobs", job.id);
       if (shouldGenerateOT) {
-        const counterRef = doc(db, "counters", "workOrders");
+        const counterRef = doc(db, "workspaces", currentUser.ownerUid, "counters", "workOrders");
         await withTimeout(
           runTransaction(db, async (transaction) => {
             const counterSnap = await transaction.get(counterRef);
@@ -425,7 +416,7 @@ export default function App() {
 
     try {
       await withTimeout(
-        updateDoc(doc(db, "jobs", selectedJob.id), { bitacora: nextBitacora }),
+        updateDoc(doc(db, "workspaces", currentUser.ownerUid, "jobs", selectedJob.id), { bitacora: nextBitacora }),
         4000
       );
     } catch (err) {

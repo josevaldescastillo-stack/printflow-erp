@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { Users, UserPlus, X, ShieldCheck } from "lucide-react";
 import {
-  ROLES,
+  TEAM_ROLES,
   createTeamMemberAsAdmin,
-  fetchAllUsers,
+  fetchWorkspaceUsers,
   updateUserRole,
 } from "../authService";
 
@@ -27,7 +27,7 @@ export default function RoleManagerModal({ currentUser, onClose }) {
   const loadUsers = async () => {
     setLoadingUsers(true);
     try {
-      const list = await fetchAllUsers();
+      const list = await fetchWorkspaceUsers(currentUser.ownerUid);
       setUsers(list);
     } catch (err) {
       setFeedback({
@@ -53,6 +53,7 @@ export default function RoleManagerModal({ currentUser, onClose }) {
         email,
         password,
         role,
+        ownerUid: currentUser.ownerUid,
       });
       setUsers((prev) => [...prev, created]);
       setName("");
@@ -159,7 +160,7 @@ export default function RoleManagerModal({ currentUser, onClose }) {
                 onChange={(e) => setRole(e.target.value)}
                 className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 text-sm text-white focus:outline-none focus:border-cyan-500"
               >
-                {ROLES.map((r) => (
+                {TEAM_ROLES.map((r) => (
                   <option key={r} value={r}>
                     Rol: {ROLE_LABELS[r]}
                   </option>
@@ -216,18 +217,23 @@ export default function RoleManagerModal({ currentUser, onClose }) {
                         <p className="text-xs text-slate-400">{u.email}</p>
                       </div>
 
+                      {u.role === "admin" ? (
+                        <span className="px-3 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-300">
+                          Administrador
+                        </span>
+                      ) : (
                       <select
                         value={u.role}
-                        disabled={isSelf}
                         onChange={(e) => handleRoleChange(u.uid, e.target.value)}
                         className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 disabled:opacity-60 focus:outline-none focus:border-cyan-500"
                       >
-                        {ROLES.map((r) => (
+                        {TEAM_ROLES.map((r) => (
                           <option key={r} value={r}>
                             {ROLE_LABELS[r]}
                           </option>
                         ))}
                       </select>
+                      )}
                     </div>
                   );
                 })}

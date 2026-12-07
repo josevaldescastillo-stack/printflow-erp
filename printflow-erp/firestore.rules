@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function myProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function hasProfile() {
+      return signedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+    function isTeamRole(r) { return r in ['preprensa', 'taller', 'ventas']; }
+    // El administrador es el dueño del espacio: su uid == ownerUid
+    function isOwnerAdmin() {
+      return hasProfile() && myProfile().role == 'admin' &&
+        myProfile().ownerUid == request.auth.uid;
+    }
+
+    match /users/{uid} {
+      // Cada uno lee su perfil; el admin lee los de su espacio
+      allow read: if signedIn() && (
+        request.auth.uid == uid ||
+        (isOwnerAdmin() && resource.data.ownerUid == request.auth.uid)
+      );
+
+      allow create: if signedIn() && (
+        // Alta del propio administrador (crea su espacio)
+        (request.auth.uid == uid &&
+          request.resource.data.role == 'admin' &&
+          request.resource.data.ownerUid == uid) ||
+        // El admin crea integrantes de su espacio (nunca otro admin)
+        (isOwnerAdmin() &&
+          request.resource.data.ownerUid == request.auth.uid &&
+          isTeamRole(request.resource.data.role))
+      );
+
+      // El admin solo puede cambiar el rol de integrantes de su espacio
+      allow update: if isOwnerAdmin() &&
+        resource.data.ownerUid == request.auth.uid &&
+        uid != request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role']) &&
+        isTeamRole(request.resource.data.role);
+
+      allow delete: if false;
+    }
+
+    // Todos los datos de la empresa viven bajo el espacio del administrador
+    match /workspaces/{ownerUid}/{document=**} {
+      allow read, write: if hasProfile() && myProfile().ownerUid == ownerUid;
+    }
+  }
+}
