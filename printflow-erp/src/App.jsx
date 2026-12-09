@@ -343,7 +343,7 @@ function MainApp() {
     } catch (err) {
       console.error("Error al guardar cotización:", err);
       alert(
-        "No se pudo sincronizar con Firestore a tiempo. Revisa tu conexión."
+        `No se pudo sincronizar con Firestore a tiempo. Revisa tu conexión. (${err.code || err.message})`
       );
     } finally {
       setSubmittingJob(false);

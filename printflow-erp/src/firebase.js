@@ -1,5 +1,5 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { initializeFirestore, getFirestore } from "firebase/firestore";
+import { getFirestore } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 
 const firebaseConfig = {
@@ -28,15 +28,7 @@ const app = !firebaseReady
   ? getApp()
   : initializeApp(firebaseConfig);
 
-let db = null;
-if (firebaseReady) try {
-  db = initializeFirestore(app, {
-    experimentalForceLongPolling: true,
-    useFetchStreams: false,
-  });
-} catch {
-  db = getFirestore(app);
-}
+const db = firebaseReady ? getFirestore(app) : null;
 
 const auth = firebaseReady ? getAuth(app) : null;
 
