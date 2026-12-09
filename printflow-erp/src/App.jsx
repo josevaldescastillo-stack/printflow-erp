@@ -8,7 +8,6 @@ import {
   orderBy,
   setDoc,
   updateDoc,
-  runTransaction,
 } from "firebase/firestore";
 import {
   Users,
@@ -30,11 +29,18 @@ import {
   X,
   Calendar,
   User,
+  FileDown,
+  Building2,
 } from "lucide-react";
 import { auth, db, firebaseReady, missingVars } from "./firebase";
 import { getUserProfile, logoutUser } from "./authService";
 import AuthScreen from "./components/AuthScreen";
 import RoleManagerModal from "./components/RoleManagerModal";
+import QuoteFormModal from "./components/QuoteFormModal";
+import ApproveModal from "./components/ApproveModal";
+import CompanySettingsModal from "./components/CompanySettingsModal";
+import { downloadQuotePdf } from "./lib/quotePdf";
+import { calcTotals, formatCLP, lineTotal, quoteNumberOf } from "./lib/quote";
 
 const STAGES = [
   {
@@ -223,12 +229,12 @@ function MainApp() {
   const [searchTerm, setSearchTerm] = useState("");
   const [newLogNote, setNewLogNote] = useState("");
 
-  // Estado para crear nueva cotización / orden
-  const [showNewModal, setShowNewModal] = useState(false);
-  const [clientName, setClientName] = useState("");
-  const [jobTitle, setJobTitle] = useState("");
-  const [specs, setSpecs] = useState("");
-  const [dueDate, setDueDate] = useState("");
+  // Cotización: null = cerrado; { job: null } = nueva; { job } = editar
+  const [quoteModal, setQuoteModal] = useState(null);
+  const [approveCtx, setApproveCtx] = useState(null);
+  const [company, setCompany] = useState(null);
+  const [showCompanyModal, setShowCompanyModal] = useState(false);
+  const [poDraft, setPoDraft] = useState(null);
   const [submittingJob, setSubmittingJob] = useState(false);
 
   useEffect(() => {
@@ -266,12 +272,28 @@ function MainApp() {
     return () => unsub();
   }, [currentUser]);
 
+  useEffect(() => {
+    if (!currentUser) {
+      setCompany(null);
+      return;
+    }
+    const ref = doc(db, "workspaces", currentUser.ownerUid, "settings", "company");
+    const unsub = onSnapshot(
+      ref,
+      (snap) => setCompany(snap.exists() ? snap.data() : null),
+      (err) => console.error("Error al leer datos de empresa:", err)
+    );
+    return () => unsub();
+  }, [currentUser]);
+
   const filteredJobs = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
     if (!term) return jobs;
     return jobs.filter(
       (j) =>
         (j.code || "").toLowerCase().includes(term) ||
+        (j.quoteCode || "").toLowerCase().includes(term) ||
+        (j.poNumber || "").toLowerCase().includes(term) ||
         (j.clientName || "").toLowerCase().includes(term) ||
         (j.title || "").toLowerCase().includes(term)
     );
@@ -307,50 +329,59 @@ function MainApp() {
     timestamp: new Date().toISOString(),
   });
 
-  const handleCreateJob = async (e) => {
-    e.preventDefault();
+  const jobRefOf = (id) =>
+    doc(db, "workspaces", currentUser.ownerUid, "jobs", id);
+
+  const handleSaveQuote = async (data, editingJob) => {
     if (!currentUser || !canCreateOrMoveToStage("cotizacion")) return;
     setSubmittingJob(true);
+    const quoteCode = `COT-${data.quoteNumber}`;
     try {
-      const jobId = `job-${Date.now()}`;
-      const cotCode = `COT-${String(Date.now()).slice(-4)}`;
-      const initialLog = buildLogEntry(
-        `Creó la cotización ${cotCode} para "${clientName.trim()}".`
-      );
-
-      const newJobData = {
-        code: cotCode,
-        isWorkOrder: false,
-        stage: "cotizacion",
-        clientName: clientName.trim(),
-        title: jobTitle.trim(),
-        specs: specs.trim(),
-        dueDate: dueDate || "",
-        createdAt: new Date().toISOString(),
-        bitacora: [initialLog],
-      };
-
-      setJobs((prev) => [{ id: jobId, ...newJobData }, ...prev]);
-      setSelectedStageId("cotizacion");
-      setSelectedJobId(jobId);
-      setClientName("");
-      setJobTitle("");
-      setSpecs("");
-      setDueDate("");
-      setShowNewModal(false);
-
-      await withTimeout(setDoc(doc(db, "workspaces", currentUser.ownerUid, "jobs", jobId), newJobData), 4500);
+      if (editingJob) {
+        const fields = {
+          ...data,
+          code: editingJob.isWorkOrder ? editingJob.code : quoteCode,
+          bitacora: [
+            buildLogEntry(`Editó la cotización ${quoteCode}.`),
+            ...(editingJob.bitacora || []),
+          ],
+        };
+        setJobs((prev) =>
+          prev.map((j) => (j.id === editingJob.id ? { ...j, ...fields } : j))
+        );
+        setQuoteModal(null);
+        await withTimeout(updateDoc(jobRefOf(editingJob.id), fields), 4500);
+      } else {
+        const jobId = `job-${Date.now()}`;
+        const newJobData = {
+          ...data,
+          code: quoteCode,
+          isWorkOrder: false,
+          stage: "cotizacion",
+          createdAt: new Date().toISOString(),
+          bitacora: [
+            buildLogEntry(
+              `Creó la cotización ${quoteCode} para "${data.clientName}".`
+            ),
+          ],
+        };
+        setJobs((prev) => [{ id: jobId, ...newJobData }, ...prev]);
+        setSelectedStageId("cotizacion");
+        setSelectedJobId(jobId);
+        setQuoteModal(null);
+        await withTimeout(setDoc(jobRefOf(jobId), newJobData), 4500);
+      }
     } catch (err) {
       console.error("Error al guardar cotización:", err);
       alert(
-        `No se pudo sincronizar con Firestore a tiempo. Revisa tu conexión. (${err.code || err.message})`
+        `No se pudo guardar en Firestore. Revisa tu conexión. (${err.code || err.message})`
       );
     } finally {
       setSubmittingJob(false);
     }
   };
 
-  const handleMoveStage = async (job, targetStageId) => {
+  const handleMoveStage = async (job, targetStageId, extra) => {
     if (!currentUser || job.stage === targetStageId) return;
     if (!canCreateOrMoveToStage(targetStageId)) {
       alert(
@@ -365,13 +396,18 @@ function MainApp() {
       targetStageObj?.isProduction &&
       !job.isWorkOrder;
 
-    const nextCode = shouldGenerateOT
-      ? `OT-${String(Date.now()).slice(-4)}`
-      : job.code;
+    // Al aprobar una cotización se pide el N° de OT y la OC del cliente
+    if (shouldGenerateOT && !extra) {
+      setApproveCtx({ job, targetStageId });
+      return;
+    }
 
+    const nextCode = shouldGenerateOT ? extra.otCode : job.code;
     const logEntry = buildLogEntry(
       shouldGenerateOT
-        ? `Aprobó cotización y generó ${nextCode}; movió a "${targetStageObj.label}".`
+        ? `Aprobó la cotización ${job.code} y generó ${nextCode}${
+            extra.poNumber ? ` (OC cliente: ${extra.poNumber})` : ""
+          }; movió a "${targetStageObj.label}".`
         : `Movió la orden ${job.code} a "${targetStageObj?.label || targetStageId}".`
     );
 
@@ -380,6 +416,9 @@ function MainApp() {
       isWorkOrder: shouldGenerateOT ? true : job.isWorkOrder,
       stage: targetStageId,
       bitacora: [logEntry, ...(job.bitacora || [])],
+      ...(shouldGenerateOT
+        ? { quoteCode: job.code, poNumber: extra.poNumber || "" }
+        : {}),
     };
 
     setJobs((prev) =>
@@ -389,37 +428,52 @@ function MainApp() {
     );
 
     try {
-      const jobRef = doc(db, "workspaces", currentUser.ownerUid, "jobs", job.id);
-      if (shouldGenerateOT) {
-        const counterRef = doc(db, "workspaces", currentUser.ownerUid, "counters", "workOrders");
-        await withTimeout(
-          runTransaction(db, async (transaction) => {
-            const counterSnap = await transaction.get(counterRef);
-            const currentSeq = counterSnap.exists()
-              ? counterSnap.data().seq || 0
-              : 0;
-            const nextSeq = currentSeq + 1;
-            const otCode = `OT-${String(nextSeq).padStart(4, "0")}`;
-
-            transaction.set(counterRef, { seq: nextSeq }, { merge: true });
-            transaction.update(jobRef, {
-              ...updatedFields,
-              code: otCode,
-              bitacora: [
-                buildLogEntry(
-                  `Aprobó cotización y generó ${otCode}; movió a "${targetStageObj.label}".`
-                ),
-                ...(job.bitacora || []),
-              ],
-            });
-          }),
-          5000
-        );
-      } else {
-        await withTimeout(updateDoc(jobRef, updatedFields), 4000);
-      }
+      await withTimeout(updateDoc(jobRefOf(job.id), updatedFields), 4500);
     } catch (err) {
       console.error("Error al mover etapa en Firestore:", err);
+      alert(
+        `No se pudo guardar el cambio de etapa. (${err.code || err.message})`
+      );
+    }
+  };
+
+  const handleSavePo = async (job, value) => {
+    const poNumber = value.trim();
+    setPoDraft(null);
+    if (poNumber === (job.poNumber || "")) return;
+    const bitacora = [
+      buildLogEntry(
+        poNumber
+          ? `Registró la OC del cliente: ${poNumber}.`
+          : "Quitó la OC del cliente."
+      ),
+      ...(job.bitacora || []),
+    ];
+    setJobs((prev) =>
+      prev.map((j) => (j.id === job.id ? { ...j, poNumber, bitacora } : j))
+    );
+    try {
+      await withTimeout(updateDoc(jobRefOf(job.id), { poNumber, bitacora }), 4500);
+    } catch (err) {
+      console.error("Error al guardar OC:", err);
+      alert(`No se pudo guardar la OC. (${err.code || err.message})`);
+    }
+  };
+
+  const handleSaveCompany = async (form) => {
+    await setDoc(
+      doc(db, "workspaces", currentUser.ownerUid, "settings", "company"),
+      form,
+      { merge: true }
+    );
+  };
+
+  const handleDownloadPdf = async (job) => {
+    try {
+      await downloadQuotePdf(job, company || {});
+    } catch (err) {
+      console.error("Error al generar PDF:", err);
+      alert("No se pudo generar el PDF.");
     }
   };
 
@@ -512,10 +566,20 @@ function MainApp() {
           {canCreateOrMoveToStage("cotizacion") && (
             <button
               type="button"
-              onClick={() => setShowNewModal(true)}
+              onClick={() => setQuoteModal({ job: null })}
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#00AEEF] hover:bg-[#0095D9] text-white font-semibold text-xs shadow-2xs transition cursor-pointer"
             >
               <Plus className="w-4 h-4" /> Nueva Cotización
+            </button>
+          )}
+
+          {currentUser.role === "admin" && (
+            <button
+              type="button"
+              onClick={() => setShowCompanyModal(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium border border-slate-200 transition cursor-pointer"
+            >
+              <Building2 className="w-4 h-4 text-slate-600" /> Datos de empresa
             </button>
           )}
 
@@ -833,6 +897,51 @@ function MainApp() {
                     {selectedJob.clientName}
                   </strong>
                 </p>
+                {selectedJob.isWorkOrder && (
+                  <div className="text-xs text-slate-600 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                    OC cliente:
+                    {poDraft === null ? (
+                      <>
+                        <strong className="text-slate-800">
+                          {selectedJob.poNumber || "—"}
+                        </strong>
+                        {canCreateOrMoveToStage("ingreso") && (
+                          <button
+                            type="button"
+                            onClick={() => setPoDraft(selectedJob.poNumber || "")}
+                            className="text-[#0095D9] hover:underline cursor-pointer"
+                          >
+                            {selectedJob.poNumber ? "Editar" : "Agregar"}
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleSavePo(selectedJob, poDraft);
+                        }}
+                        className="flex items-center gap-1.5"
+                      >
+                        <input
+                          autoFocus
+                          value={poDraft}
+                          onChange={(e) => setPoDraft(e.target.value)}
+                          className="w-32 px-2 py-1 rounded border border-slate-300 text-xs"
+                        />
+                        <button type="submit" className="text-[#0095D9] font-semibold cursor-pointer">
+                          Guardar
+                        </button>
+                        <button type="button" onClick={() => setPoDraft(null)} className="text-slate-500 cursor-pointer">
+                          Cancelar
+                        </button>
+                      </form>
+                    )}
+                    {selectedJob.quoteCode && (
+                      <span className="text-slate-400">· Origen: {selectedJob.quoteCode}</span>
+                    )}
+                  </div>
+                )}
                 {selectedJob.dueDate && (
                   <p className="text-xs text-slate-500 mt-1 flex items-center gap-1">
                     <Calendar className="w-3.5 h-3.5 text-slate-400" />
@@ -871,6 +980,60 @@ function MainApp() {
                 </div>
               );
             })()}
+
+            {selectedJob.quote && (
+              <div className="bg-white border border-slate-200 rounded-xl p-4 text-xs space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-bold text-slate-900">
+                    Cotización N° {quoteNumberOf(selectedJob)}
+                  </p>
+                  <div className="flex gap-1.5">
+                    {selectedJob.stage === "cotizacion" &&
+                      canCreateOrMoveToStage("cotizacion") && (
+                        <button
+                          type="button"
+                          onClick={() => setQuoteModal({ job: selectedJob })}
+                          className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" /> Editar
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPdf(selectedJob)}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#00AEEF] hover:bg-[#0095D9] text-white font-semibold cursor-pointer"
+                    >
+                      <FileDown className="w-3.5 h-3.5" /> PDF
+                    </button>
+                  </div>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {(selectedJob.quote.items || []).map((it) => (
+                    <div key={it.id} className="flex justify-between gap-3 py-1.5 text-slate-700">
+                      <span>
+                        {it.qty} × {it.description}
+                      </span>
+                      <span className="shrink-0">{formatCLP(lineTotal(it))}</span>
+                    </div>
+                  ))}
+                </div>
+                {(() => {
+                  const t = calcTotals(selectedJob.quote.items, selectedJob.quote.ivaRate);
+                  return (
+                    <div className="space-y-0.5 text-slate-600 border-t border-slate-200 pt-2">
+                      <div className="flex justify-between"><span>Subtotal neto</span><span>{formatCLP(t.subtotal)}</span></div>
+                      <div className="flex justify-between"><span>IVA ({selectedJob.quote.ivaRate}%)</span><span>{formatCLP(t.iva)}</span></div>
+                      <div className="flex justify-between font-bold text-slate-900"><span>Total</span><span>{formatCLP(t.total)}</span></div>
+                    </div>
+                  );
+                })()}
+                {!company?.name && (
+                  <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                    El PDF saldrá sin los datos de tu empresa. El administrador puede completarlos en "Datos de empresa".
+                  </p>
+                )}
+              </div>
+            )}
 
             <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-4 text-xs text-slate-700">
               <p className="font-bold text-slate-900 mb-1.5">
@@ -930,97 +1093,39 @@ function MainApp() {
         </div>
       )}
 
-      {/* Modal nueva cotización */}
-      {showNewModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreateJob}
-            className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4 max-h-[90dvh] overflow-y-auto shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">
-                Nueva Cotización
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowNewModal(false)}
-                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {quoteModal && (
+        <QuoteFormModal
+          job={quoteModal.job}
+          jobs={jobs}
+          currentUser={currentUser}
+          submitting={submittingJob}
+          onSubmit={(data) => handleSaveQuote(data, quoteModal.job)}
+          onClose={() => setQuoteModal(null)}
+        />
+      )}
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Cliente
-              </label>
-              <input
-                type="text"
-                required
-                value={clientName}
-                onChange={(e) => setClientName(e.target.value)}
-                placeholder="Ej. Constructora Andina"
-                className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-[#00AEEF] focus:bg-white"
-              />
-            </div>
+      {approveCtx && (
+        <ApproveModal
+          job={approveCtx.job}
+          jobs={jobs}
+          targetLabel={
+            STAGES.find((st) => st.id === approveCtx.targetStageId)?.label || ""
+          }
+          onClose={() => setApproveCtx(null)}
+          onConfirm={(extra) => {
+            const { job, targetStageId } = approveCtx;
+            setApproveCtx(null);
+            handleMoveStage(job, targetStageId, extra);
+          }}
+        />
+      )}
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Trabajo / Producto
-              </label>
-              <input
-                type="text"
-                required
-                value={jobTitle}
-                onChange={(e) => setJobTitle(e.target.value)}
-                placeholder="Ej. 2.000 dípticos couché 300g"
-                className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-[#00AEEF] focus:bg-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Especificaciones técnicas
-              </label>
-              <textarea
-                rows={3}
-                value={specs}
-                onChange={(e) => setSpecs(e.target.value)}
-                placeholder="Medidas, tintas, corte, laminado..."
-                className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-[#00AEEF] focus:bg-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Fecha estimada de entrega
-              </label>
-              <input
-                type="date"
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:outline-none focus:border-[#00AEEF] focus:bg-white"
-              />
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowNewModal(false)}
-                className="px-4 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={submittingJob}
-                className="px-4 py-2 rounded-lg bg-[#00AEEF] hover:bg-[#0095D9] text-white font-semibold text-xs cursor-pointer"
-              >
-                {submittingJob ? "Guardando..." : "Crear cotización"}
-              </button>
-            </div>
-          </form>
-        </div>
+      {showCompanyModal && currentUser.role === "admin" && (
+        <CompanySettingsModal
+          company={company}
+          onSave={handleSaveCompany}
+          onClose={() => setShowCompanyModal(false)}
+        />
       )}
 
       {/* Modal Gestión de Usuarios y Roles */}

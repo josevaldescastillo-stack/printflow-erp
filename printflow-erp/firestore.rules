@@ -45,9 +45,18 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Todos los datos de la empresa viven bajo el espacio del administrador
-    match /workspaces/{ownerUid}/{document=**} {
+    // Datos de la empresa (órdenes y contadores): cualquier integrante del espacio
+    match /workspaces/{ownerUid}/jobs/{id} {
       allow read, write: if hasProfile() && myProfile().ownerUid == ownerUid;
+    }
+    match /workspaces/{ownerUid}/counters/{id} {
+      allow read, write: if hasProfile() && myProfile().ownerUid == ownerUid;
+    }
+
+    // Configuración (datos de empresa): todos leen, solo el administrador escribe
+    match /workspaces/{ownerUid}/settings/{id} {
+      allow read: if hasProfile() && myProfile().ownerUid == ownerUid;
+      allow write: if isOwnerAdmin() && request.auth.uid == ownerUid;
     }
   }
 }
