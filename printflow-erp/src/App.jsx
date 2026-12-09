@@ -31,7 +31,7 @@ import {
   Calendar,
   User,
 } from "lucide-react";
-import { auth, db } from "./firebase";
+import { auth, db, firebaseReady, missingVars } from "./firebase";
 import { getUserProfile, logoutUser } from "./authService";
 import AuthScreen from "./components/AuthScreen";
 import RoleManagerModal from "./components/RoleManagerModal";
@@ -189,7 +189,30 @@ function CmykLogoMark() {
   );
 }
 
+function ConfigMissing() {
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+      <div className="max-w-md bg-slate-900 border border-amber-700/60 rounded-2xl p-6">
+        <h1 className="text-lg font-bold text-amber-300">Falta configurar Firebase</h1>
+        <p className="text-sm text-slate-300 mt-2">
+          Agrega estas variables de entorno en Vercel (Settings → Environment
+          Variables) y luego haz un <b>Redeploy</b>:
+        </p>
+        <ul className="mt-3 text-xs font-mono text-amber-200 space-y-1">
+          {missingVars.map((v) => (
+            <li key={v}>{v}</li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
+  return firebaseReady ? <MainApp /> : <ConfigMissing />;
+}
+
+function MainApp() {
   const [currentUser, setCurrentUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [showRoleModal, setShowRoleModal] = useState(false);
