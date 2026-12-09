@@ -531,10 +531,23 @@ function MainApp() {
       <header className="bg-white border-b border-slate-200/90 px-4 sm:px-6 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 shadow-2xs">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2.5">
-            <CmykLogoMark />
+            {company?.logo ? (
+              <img
+                src={company.logo}
+                alt={company.name || "Logo"}
+                className="h-8 max-w-[120px] object-contain"
+              />
+            ) : (
+              <CmykLogoMark />
+            )}
             <span className="font-bold text-lg tracking-tight text-slate-900">
-              PrintFlow ERP
+              {company?.name || "PrintFlow ERP"}
             </span>
+            {company?.name && (
+              <span className="hidden sm:inline text-[10px] text-slate-400 self-end pb-1">
+                PrintFlow ERP
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-50 border border-slate-200 text-xs text-slate-700">
@@ -579,7 +592,7 @@ function MainApp() {
               onClick={() => setShowCompanyModal(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium border border-slate-200 transition cursor-pointer"
             >
-              <Building2 className="w-4 h-4 text-slate-600" /> Datos de empresa
+              <Building2 className="w-4 h-4 text-slate-600" /> Empresa y apariencia
             </button>
           )}
 
