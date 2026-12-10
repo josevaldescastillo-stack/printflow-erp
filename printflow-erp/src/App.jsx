@@ -184,17 +184,6 @@ const withTimeout = (promise, ms = 350) =>
     ),
   ]);
 
-function CmykLogoMark() {
-  return (
-    <div className="grid grid-cols-2 gap-0.5 w-6 h-6 shrink-0" aria-hidden="true">
-      <span className="rounded-[2px] bg-[#00AEEF]" />
-      <span className="rounded-[2px] bg-[#EC008C]" />
-      <span className="rounded-[2px] bg-[#F7B500]" />
-      <span className="rounded-[2px] bg-slate-900" />
-    </div>
-  );
-}
-
 function ConfigMissing() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
@@ -538,7 +527,11 @@ function MainApp() {
                 className="h-8 max-w-[120px] object-contain"
               />
             ) : (
-              <CmykLogoMark />
+              <img
+                src="/icon-192.png"
+                alt="PrintFlow"
+                className="h-8 w-8 rounded-lg"
+              />
             )}
             <span className="font-bold text-lg tracking-tight text-slate-900">
               {company?.name || "PrintFlow ERP"}
