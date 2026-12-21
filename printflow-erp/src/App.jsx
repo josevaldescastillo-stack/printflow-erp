@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { onAuthStateChanged } from "firebase/auth";
 import {
   collection,
+  deleteDoc,
   doc,
   onSnapshot,
   query,
@@ -25,6 +26,7 @@ import {
   Truck,
   Send,
   Receipt,
+  Trash2,
   Archive,
   CheckCircle2,
   ChevronRight,
@@ -461,6 +463,26 @@ function MainApp() {
       alert(
         `No se pudo guardar el cambio de etapa. (${err.code || err.message})`
       );
+    }
+  };
+
+  const handleDeleteJob = async (job) => {
+    if (!currentUser || currentUser.role !== "admin") {
+      alert("Solo un administrador puede eliminar trabajos.");
+      return;
+    }
+    const confirmed = window.confirm(
+      "¿Eliminar definitivamente el trabajo " + job.code + " - " + job.title + "?\\n\\nEsta acción no se puede deshacer y también eliminará su bitácora."
+    );
+    if (!confirmed) return;
+    try {
+      await deleteDoc(jobRefOf(job.id));
+      setJobs((prev) => prev.filter((item) => item.id !== job.id));
+      setSelectedJobId(null);
+      alert("El trabajo " + job.code + " fue eliminado.");
+    } catch (err) {
+      console.error("Error al eliminar trabajo:", err);
+      alert("No se pudo eliminar el trabajo. (" + (err.code || err.message) + ")");
     }
   };
 
@@ -1073,6 +1095,19 @@ function MainApp() {
                 </div>
               );
             })()}
+
+            {currentUser.role === "admin" && (
+              <div className="mt-auto pt-4 border-t border-red-100">
+                <button
+                  type="button"
+                  onClick={() => handleDeleteJob(selectedJob)}
+                  className="w-full flex items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700 hover:bg-red-100 transition cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" /> Eliminar trabajo definitivamente
+                </button>
+                <p className="text-[11px] text-slate-500 text-center mt-2">Esta acción elimina el trabajo y su bitácora de forma permanente.</p>
+              </div>
+            )}
 
             {selectedJob.stage === "historial" && (
               <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-xs text-emerald-900 space-y-1">
