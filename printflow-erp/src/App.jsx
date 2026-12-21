@@ -198,6 +198,8 @@ const formatDate = (value) => {
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString("es-CL", { day: "2-digit", month: "2-digit", year: "numeric" });
 };
 
+const invoiceStartOf = (job) => job.invoicedAt || (job.bitacora || []).find((entry) => /a \"Facturación\"/i.test(entry.message || ""))?.timestamp || null;
+
 const daysSince = (value) => {
   if (!value) return null;
   const date = new Date(value);
@@ -800,7 +802,8 @@ function MainApp() {
                     );
                     const nextStage = STAGES[currentStageIdx + 1];
                     const isJobSelected = selectedJobId === job.id;
-                    const invoiceDays = daysSince(job.invoicedAt || null);
+                    const invoiceStart = invoiceStartOf(job);
+                    const invoiceDays = daysSince(invoiceStart);
                     const monthKey = (job.paidAt || job.createdAt || "").slice(0, 7) || "sin-fecha";
                     const previousMonthKey = index > 0 ? ((orderedJobs[index - 1].paidAt || orderedJobs[index - 1].createdAt || "").slice(0, 7) || "sin-fecha") : null;
 
