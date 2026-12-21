@@ -25,6 +25,8 @@ import {
   Truck,
   Send,
   Receipt,
+  Archive,
+  CheckCircle2,
   ChevronRight,
   X,
   Calendar,
@@ -160,6 +162,19 @@ const STAGES = [
     btnBg: "bg-slate-800 hover:bg-slate-900 text-white",
     icon: Receipt,
   },
+  {
+    id: "historial",
+    label: "Historial",
+    summaryLabel: "HISTORIAL",
+    isProduction: false,
+    accentHex: "#16A34A",
+    badgeBg: "bg-emerald-600",
+    textColor: "text-emerald-700",
+    borderSoft: "border-emerald-300",
+    bgSoft: "bg-emerald-50",
+    btnBg: "bg-emerald-600 hover:bg-emerald-700 text-white",
+    icon: Archive,
+  },
 ];
 
 const ROLE_STAGE_PERMISSIONS = {
@@ -171,9 +186,28 @@ const ROLE_STAGE_PERMISSIONS = {
     "entrega",
     "envio",
     "facturacion",
+    "historial",
   ],
   preprensa: ["ingreso", "diseno", "impresion"],
   taller: ["impresion", "terminacion", "instalacion", "entrega", "envio"],
+};
+
+const formatDate = (value) => {
+  if (!value) return "—";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString("es-CL", { day: "2-digit", month: "2-digit", year: "numeric" });
+};
+
+const daysSince = (value) => {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return Math.max(0, Math.floor((Date.now() - date.getTime()) / 86400000));
+};
+
+const monthLabel = (monthKey) => {
+  if (!monthKey || monthKey === "sin-fecha") return "Sin fecha de pago";
+  return new Date(monthKey + "-01T12:00:00").toLocaleDateString("es-CL", { month: "long", year: "numeric" });
 };
 
 const withTimeout = (promise, ms = 350) =>
@@ -348,6 +382,7 @@ function MainApp() {
           isWorkOrder: false,
           stage: "cotizacion",
           createdAt: new Date().toISOString(),
+          startedAt: new Date().toISOString(),
           bitacora: [
             buildLogEntry(
               `Creó la cotización ${quoteCode} para "${data.clientName}".`
@@ -404,6 +439,7 @@ function MainApp() {
       code: nextCode,
       isWorkOrder: shouldGenerateOT ? true : job.isWorkOrder,
       stage: targetStageId,
+      ...(targetStageId === "facturacion" && !job.invoicedAt ? { invoicedAt: new Date().toISOString() } : {}),
       bitacora: [logEntry, ...(job.bitacora || [])],
       ...(shouldGenerateOT
         ? { quoteCode: job.code, poNumber: extra.poNumber || "" }
@@ -423,6 +459,20 @@ function MainApp() {
       alert(
         `No se pudo guardar el cambio de etapa. (${err.code || err.message})`
       );
+    }
+  };
+
+  const handleMarkPaid = async (job) => {
+    if (!currentUser || job.stage !== "facturacion" || !canCreateOrMoveToStage("historial")) return;
+    const paidAt = new Date().toISOString();
+    const logEntry = buildLogEntry("Registró el pago del trabajo y lo trasladó al historial.");
+    const updatedFields = { stage: "historial", paidAt, bitacora: [logEntry, ...(job.bitacora || [])] };
+    setJobs((prev) => prev.map((item) => item.id === job.id ? { ...item, ...updatedFields } : item));
+    try {
+      await withTimeout(updateDoc(jobRefOf(job.id), updatedFields), 4500);
+    } catch (err) {
+      console.error("Error al registrar pago:", err);
+      alert("No se pudo registrar el pago. (" + (err.code || err.message) + ")");
     }
   };
 
@@ -744,16 +794,26 @@ function MainApp() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                  {stageJobs.map((job) => {
+                  {stageJobs.slice().sort((a, b) => activeStage.id === "historial" ? new Date(b.paidAt || b.createdAt || 0) - new Date(a.paidAt || a.createdAt || 0) : new Date(b.createdAt || 0) - new Date(a.createdAt || 0)).map((job, index, orderedJobs) => {
                     const currentStageIdx = STAGES.findIndex(
                       (s) => s.id === job.stage
                     );
                     const nextStage = STAGES[currentStageIdx + 1];
                     const isJobSelected = selectedJobId === job.id;
+                    const invoiceDays = daysSince(job.invoicedAt || null);
+                    const monthKey = (job.paidAt || job.createdAt || "").slice(0, 7) || "sin-fecha";
+                    const previousMonthKey = index > 0 ? ((orderedJobs[index - 1].paidAt || orderedJobs[index - 1].createdAt || "").slice(0, 7) || "sin-fecha") : null;
 
                     return (
+                      <React.Fragment key={job.id}>
+                      {activeStage.id === "historial" && monthKey !== previousMonthKey && (
+                        <div className="col-span-full flex items-center gap-2 pt-2">
+                          <Calendar className="w-4 h-4 text-emerald-600" />
+                          <h3 className="text-sm font-bold text-slate-800 capitalize">{monthLabel(monthKey)}</h3>
+                          <span className="h-px flex-1 bg-slate-200" />
+                        </div>
+                      )}
                       <div
-                        key={job.id}
                         onClick={() => setSelectedJobId(job.id)}
                         className={`rounded-2xl p-4 border transition cursor-pointer flex flex-col justify-between gap-3 ${
                           isJobSelected
@@ -794,6 +854,18 @@ function MainApp() {
                               {job.specs}
                             </p>
                           )}
+                          {activeStage.id === "facturacion" && (
+                            <p className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-xs font-semibold text-amber-800">
+                              <Calendar className="w-3.5 h-3.5" />
+                              {invoiceDays === null ? "Sin fecha de facturación" : invoiceDays + (invoiceDays === 1 ? " día en facturación" : " días en facturación")}
+                            </p>
+                          )}
+                          {activeStage.id === "historial" && (
+                            <div className="mt-2 space-y-1 text-[11px] text-slate-600">
+                              <p>Inicio: <strong className="text-slate-800">{formatDate(job.startedAt || job.createdAt)}</strong></p>
+                              <p>Pago: <strong className="text-emerald-700">{formatDate(job.paidAt)}</strong></p>
+                            </div>
+                          )}
                         </div>
 
                         <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
@@ -801,7 +873,11 @@ function MainApp() {
                             Ver detalle y bitácora
                           </span>
 
-                          {nextStage && canCreateOrMoveToStage(nextStage.id) && (
+                          {activeStage.id === "facturacion" && canCreateOrMoveToStage("historial") ? (
+                            <button type="button" onClick={(e) => { e.stopPropagation(); handleMarkPaid(job); }} className="flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Marcar pagado
+                            </button>
+                          ) : activeStage.id !== "historial" && nextStage && nextStage.id !== "historial" && canCreateOrMoveToStage(nextStage.id) && (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -816,6 +892,7 @@ function MainApp() {
                           )}
                         </div>
                       </div>
+                      </React.Fragment>
                     );
                   })}
                 </div>
@@ -966,10 +1043,17 @@ function MainApp() {
               </button>
             </div>
 
-            {(() => {
+            {selectedJob.stage === "facturacion" && canCreateOrMoveToStage("historial") ? (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-center justify-between gap-3">
+                <div className="text-xs text-emerald-800">¿El cliente ya realizó el pago?</div>
+                <button type="button" onClick={() => handleMarkPaid(selectedJob)} className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shrink-0 transition cursor-pointer">
+                  <CheckCircle2 className="w-4 h-4" /> Marcar como pagado
+                </button>
+              </div>
+            ) : (() => {
               const idx = STAGES.findIndex((s) => s.id === selectedJob.stage);
               const nextSt = STAGES[idx + 1];
-              if (!nextSt || !canCreateOrMoveToStage(nextSt.id)) return null;
+              if (!nextSt || nextSt.id === "historial" || !canCreateOrMoveToStage(nextSt.id)) return null;
               return (
                 <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-3.5 flex items-center justify-between gap-3">
                   <div className="text-xs text-slate-600">
@@ -986,6 +1070,13 @@ function MainApp() {
                 </div>
               );
             })()}
+
+            {selectedJob.stage === "historial" && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 text-xs text-emerald-900 space-y-1">
+                <p><strong>Fecha de inicio:</strong> {formatDate(selectedJob.startedAt || selectedJob.createdAt)}</p>
+                <p><strong>Fecha de pago:</strong> {formatDate(selectedJob.paidAt)}</p>
+              </div>
+            )}
 
             {selectedJob.quote && (
               <div className="bg-white border border-slate-200 rounded-xl p-4 text-xs space-y-2">
